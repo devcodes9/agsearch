@@ -75,7 +75,7 @@ FORKS_PATH = os.path.join(CACHE_DIR, "forks.json")        # forked sid -> {of, a
 EXPIRED_DIR = os.path.join(CACHE_DIR, "expired")          # saved text of deleted transcripts
 EXPIRED_PATH = os.path.join(CACHE_DIR, "expired.json")    # fragment name -> {source, since}
 
-CACHE_FMT = 7   # bump when the TSV column layout / keying changes, to invalidate old fragments
+CACHE_FMT = 8   # bump when the TSV column layout / keying changes, to invalidate old fragments
 
 # TSV columns (tab-separated, one row per message):
 #   0 session_id  1 cwd  2 gitBranch  3 iso_date  4 role  5 seq  6 title  7 text
@@ -130,6 +130,11 @@ USAGE_W = 0.30            # max multiplier bump for a session you resume often
 
 # ------------------------------------------------------------------ parsing
 
+# Identifying fields of a tool_use input: enough to find a session by the file path,
+# command, pattern, query or URL it touched without indexing whole file bodies (old_string/content).
+_TOOL_USE_FIELDS = ("file_path", "command", "pattern", "query", "url")
+
+
 def _flatten_content(content):
     """Pull human-readable text out of a message.content (str or block list)."""
     if isinstance(content, str):
@@ -145,6 +150,13 @@ def _flatten_content(content):
                     parts.append(b["text"])
                 elif t == "tool_result":
                     parts.append(_flatten_content(b.get("content", "")))
+                elif t == "tool_use":
+                    inp = b.get("input")
+                    if isinstance(inp, dict):
+                        for k in _TOOL_USE_FIELDS:
+                            v = inp.get(k)
+                            if isinstance(v, str) and v:
+                                parts.append(v)
         return "\n".join(p for p in parts if p)
     return ""
 
@@ -204,9 +216,15 @@ def parse_session(path, include_thinking=False, limit=MSG_INDEX_CHARS):
             # entries are this. Still indexed: an error string a search has to find lives in
             # tool output, not in what anyone typed.
             content = msg.get("content")
-            if role == "user" and isinstance(content, list) and any(
-                    isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
-                role = "tool"
+            if isinstance(content, list):
+                if role == "user" and any(
+                        isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+                    role = "tool"
+                elif (role == "assistant"
+                      and any(isinstance(b, dict) and b.get("type") == "tool_use" for b in content)
+                      and not any(isinstance(b, dict) and b.get("type") == "text" and b.get("text")
+                                  for b in content)):
+                    role = "tool"
             ts = o.get("timestamp", "")
 
             if t == "assistant" and include_thinking:
